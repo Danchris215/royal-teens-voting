@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Royal Teens Ball Voting</title><link rel="stylesheet" href="style.css"><script src="theme.js"></script></head>
+<body><main>
+<header><img src="logo.png" alt="Royal Teens Church logo" onerror="this.remove()">
+<h1>Royal Teens Ball</h1><p>RCCG Royal Teens Church · Award Voting</p></header>
+<form id="enter" class="card"><h2>Enter your voting code</h2>
+<p>Each code can vote once in every category.</p>
+<input id="code" autocomplete="off" autocapitalize="characters" placeholder="e.g. K7MPQ2XR" maxlength="12" required>
+<button class="wide">Start voting</button></form>
+<div id="ballot"></div>
+<p class="msg" id="msg" role="status"></p>
+</main>
+<div class="bar" id="bar" hidden><button id="submit" disabled>Select your choices</button></div>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js"></script>
+<script src="config.js"></script>
+<script>
+const db = supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+const $ = id => document.getElementById(id);
+const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
+let code = '', choices = {};
+
+async function load() {
+  const { data, error } = await db.rpc('get_ballot', { p_code: code });
+  if (error) { $('msg').textContent = error.message; return false; }
+  choices = {}; $('ballot').replaceChildren(); $('enter').hidden = true;
+  let open = 0;
+  for (const c of data) {
+    const box = el('section', { className: 'card' }, el('h2', { textContent: c.name }));
+    if (c.voted) box.append(el('p', { textContent: '✓ Your vote is in.' }));
+    else if (!c.nominees.length) box.append(el('p', { textContent: 'Nominees coming soon.' }));
+    else {
+      open++;
+      for (const n of c.nominees) {
+        const r = el('input', { type: 'radio', name: 'c' + c.id });
+        r.onchange = () => { choices[c.id] = n.id; update(); };
+        box.append(el('label', { className: 'choice' }, r, n.name));
+      }
+    }
+    $('ballot').append(box);
+  }
+  $('bar').hidden = !open; update(); return true;
+}
+function update() {
+  const n = Object.keys(choices).length;
+  $('submit').disabled = !n;
+  $('submit').textContent = n ? `Submit ${n} vote${n > 1 ? 's' : ''}` : 'Select your choices';
+}
+$('enter').onsubmit = async e => { e.preventDefault(); $('msg').textContent = ''; code = $('code').value; await load(); };
+$('submit').onclick = async () => {
+  if (!confirm('Submit your votes? You cannot change them afterwards.')) return;
+  $('submit').disabled = true;
+  const { error } = await db.rpc('cast_votes', { p_code: code, p_choices: choices });
+  if (error) { $('msg').textContent = error.message; update(); return; }
+  if (await load()) $('msg').textContent = 'Thank you! Your votes have been recorded.';
+  scrollTo(0, document.body.scrollHeight);
+};
+</script></body></html>

@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex"><title>Teens Ball Admin</title><link rel="stylesheet" href="style.css"><script src="theme.js"></script></head>
+<body><main>
+<header><img src="logo.png" alt="Royal Teens Church logo"><h1>Admin Dashboard</h1><p>Royal Teens Ball</p></header>
+<form id="login" class="card"><h2>Sign in</h2><p>A sign-in link will be sent to your email.</p>
+<input id="email" type="email" placeholder="Your admin email" required><button class="wide">Email me a link</button></form>
+<div id="dash" hidden>
+  <div class="card"><h2>Voting</h2><p id="state"></p><button id="toggle"></button> <button class="ghost" id="logout">Sign out</button></div>
+  <form class="card" id="add"><h2>Add nominees</h2><select id="cat"></select>
+    <textarea id="names" rows="4" placeholder="One name per line" required></textarea><button class="wide">Add</button></form>
+  <div class="card"><h2>Nominees</h2><div id="list"></div></div>
+  <div class="card"><h2>Results (only you see this)</h2><button class="ghost" id="refresh">Refresh</button><div id="results"></div></div>
+  <div class="card" id="codesCard"><h2>Voting codes</h2><p>Give one code to each voter.</p>
+    <form id="gen"><input id="count" type="number" min="1" max="2000" placeholder="How many codes?" required>
+    <input id="label" placeholder="Group label (optional), e.g. Teens"><button class="wide">Generate codes</button></form>
+    <p id="summary"></p><button class="ghost" id="csv">Download CSV</button> <button class="ghost" onclick="print()">Print</button>
+    <div class="scroll" id="codes"></div></div>
+</div>
+<p class="msg" id="msg" role="status"></p>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js"></script>
+<script src="config.js"></script>
+<script>
+const db = supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+const $ = id => document.getElementById(id);
+const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
+const say = t => $('msg').textContent = t;
+const ok = ({ data, error }) => { if (error) { say(error.message); throw error; } return data; };
+let open = false, codes = [];
+
+$('login').onsubmit = async e => {
+  e.preventDefault();
+  const { error } = await db.auth.signInWithOtp({ email: $('email').value.trim(),
+    options: { shouldCreateUser: false, emailRedirectTo: location.href.split('#')[0] } });
+  say(error ? error.message : 'Check your email and tap the link.');
+};
+$('logout').onclick = async () => { await db.auth.signOut(); location.reload(); };
+
+async function refresh() {
+  open = ok(await db.from('settings').select('voting_open').single()).voting_open;
+  $('state').textContent = open ? 'Voting is OPEN.' : 'Voting is CLOSED.';
+  $('toggle').textContent = open ? 'Close voting' : 'Open voting';
+
+  const cats = ok(await db.from('categories').select().order('id'));
+  const noms = ok(await db.from('nominees').select().order('name'));
+  const keep = $('cat').value;
+  $('cat').replaceChildren(...cats.map(c => el('option', { value: c.id, textContent: c.name })));
+  if (keep) $('cat').value = keep;
+  $('list').replaceChildren(...cats.flatMap(c => [el('p', { textContent: c.name }),
+    ...noms.filter(n => n.category_id === c.id).map(n => {
+      const b = el('button', { className: 'ghost', textContent: 'Remove' });
+      b.onclick = async () => {
+        if (!confirm(`Remove ${n.name}?`)) return;
+        const { error } = await db.from('nominees').delete().eq('id', n.id);
+        if (error) return say(error.code === '23503' ? 'This nominee already has votes and cannot be removed.' : error.message);
+        refresh();
+      };
+      return el('div', { className: 'row' }, n.name, b);
+    })]));
+
+  const res = ok(await db.rpc('get_results'));
+  let last;
+  $('results').replaceChildren(...res.flatMap(r => {
+    const row = el('div', { className: 'row' }, r.nominee, el('strong', { textContent: r.total }));
+    if (r.category_id === last) return [row];
+    last = r.category_id; return [el('p', { textContent: r.category }), row];
+  }));
+
+  codes = ok(await db.rpc('code_status'));
+  $('summary').textContent = `${codes.length} codes, ${codes.filter(c => c.categories_voted > 0).length} used.`;
+  $('codes').replaceChildren(...codes.map(c => el('div', { className: 'row' },
+    el('strong', { textContent: c.code }), `${c.label} ${c.categories_voted > 0 ? '(used)' : ''}`)));
+}
+$('toggle').onclick = async () => { ok(await db.from('settings').update({ voting_open: !open }).eq('id', 1)); refresh(); };
+$('refresh').onclick = refresh;
+$('add').onsubmit = async e => {
+  e.preventDefault(); say('');
+  const names = [...new Set($('names').value.split('\n').map(s => s.trim()).filter(Boolean))];
+  ok(await db.from('nominees').insert(names.map(name => ({ name, category_id: +$('cat').value }))));
+  $('names').value = ''; say(`Added ${names.length}.`); refresh();
+};
+$('gen').onsubmit = async e => {
+  e.preventDefault();
+  const n = ok(await db.rpc('generate_codes', { p_count: +$('count').value, p_label: $('label').value }));
+  say(`${n} codes created.`); refresh();
+};
+$('csv').onclick = () => {
+  const q = s => '"' + String(s).replace(/^[=+\-@]/, "'$&").replace(/"/g, '""') + '"';
+  const text = 'code,label,used\n' + codes.map(c => [c.code, c.label, c.categories_voted > 0 ? 'yes' : 'no'].map(q).join(',')).join('\n');
+  el('a', { href: URL.createObjectURL(new Blob([text], { type: 'text/csv' })), download: 'voting-codes.csv' }).click();
+};
+let shown = false;
+db.auth.onAuthStateChange((_e, session) => setTimeout(async () => {
+  if (!session || shown) return;
+  const { data } = await db.rpc('is_admin');
+  if (!data) { say('This email is not the admin.'); await db.auth.signOut(); return; }
+  shown = true; $('login').hidden = true; $('dash').hidden = false; refresh();
+}, 0));
+</script></body></html>
